@@ -5,6 +5,7 @@ namespace Rushing\Agreements;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Rushing\Agreements\Contracts\Agreement;
 use Rushing\Agreements\Models\AgreementVersion;
@@ -20,6 +21,22 @@ use Rushing\Agreements\Models\LedgerEntry;
  */
 class Ledger
 {
+    private ?string $connection = null;
+
+    /**
+     * Return a ledger whose reads and writes use the named connection.
+     *
+     * A null connection keeps Laravel's current default. This selection does not create a cross-database
+     * transaction; callers own ordering and failure semantics across connections.
+     */
+    public static function on(?string $connection): self
+    {
+        $ledger = new self;
+        $ledger->connection = $connection;
+
+        return $ledger;
+    }
+
     /**
      * Freeze the Agreement's content as presented now.
      *
@@ -32,12 +49,12 @@ class Ledger
         $content = $agreement->presentedContent();
         $digest = hash('sha256', $content);
 
-        $existing = AgreementVersion::query()
+        $existing = $this->query(AgreementVersion::class)
             ->where('agreement_key', $agreement->agreementKey())
             ->where('digest', $digest)
             ->first();
 
-        return $existing ?? AgreementVersion::create([
+        return $existing ?? $this->create(AgreementVersion::class, [
             'agreement_key' => $agreement->agreementKey(),
             'kind' => $agreement->agreementKind(),
             'title' => $agreement->agreementTitle(),
@@ -79,6 +96,8 @@ class Ledger
         ?DateTimeInterface $expiresAt = null,
         ?LedgerEntry $revokes = null,
     ): LedgerEntry {
+        $this->assertConnection($version);
+
         if ($grants && $revokes !== null) {
             throw new InvalidArgumentException('A granting entry does not revoke another entry.');
         }
@@ -89,13 +108,17 @@ class Ledger
 
         // Judge the target by its stored row, never the model passed in: an unsaved or altered model would
         // otherwise store a null or wrong `revokes_entry_id` and leave the grant current.
+        if ($revokes !== null) {
+            $this->assertConnection($revokes);
+        }
+
         $target = $revokes === null ? null : $this->storedTarget($revokes);
 
         if ($revokes !== null && ($target === null || ! $target->grants || $target->agreement_key !== $version->agreement_key)) {
             throw new InvalidArgumentException('A revoking entry names a stored granting entry for the same agreement.');
         }
 
-        return LedgerEntry::create([
+        return $this->create(LedgerEntry::class, [
             'agreement_version_id' => $version->getKey(),
             'agreement_key' => $version->agreement_key,
             'act' => $act,
@@ -134,7 +157,7 @@ class Ledger
 
         $now = now();
 
-        $query = LedgerEntry::query()
+        $query = $this->query(LedgerEntry::class)
             ->whereIn('agreement_version_id', $eligible)
             ->where('grants', true)
             ->where(fn (Builder $q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now))
@@ -159,7 +182,7 @@ class Ledger
      */
     private function eligibleVersionIds(string $agreementKey): array
     {
-        $versions = AgreementVersion::query()
+        $versions = $this->query(AgreementVersion::class)
             ->where('agreement_key', $agreementKey)
             ->where('effective_at', '<=', now())
             ->orderBy('effective_at')
@@ -186,7 +209,43 @@ class Ledger
     {
         $key = $revokes->getKey();
 
-        return $key === null ? null : LedgerEntry::query()->find($key);
+        return $key === null ? null : $this->query(LedgerEntry::class)->find($key);
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  class-string<TModel>  $modelClass
+     * @return Builder<TModel>
+     */
+    private function query(string $modelClass): Builder
+    {
+        return $this->connection === null
+            ? $modelClass::query()
+            : $modelClass::on($this->connection);
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  class-string<TModel>  $modelClass
+     * @param  array<string, mixed>  $attributes
+     * @return TModel
+     */
+    private function create(string $modelClass, array $attributes): Model
+    {
+        return $this->connection === null
+            ? $modelClass::create($attributes)
+            : $modelClass::on($this->connection)->create($attributes);
+    }
+
+    private function assertConnection(Model $model): void
+    {
+        $expected = $this->connection ?? DB::getDefaultConnection();
+
+        if ($model->getConnection()->getName() !== $expected) {
+            throw new InvalidArgumentException('The ledger and model use a different database connection.');
+        }
     }
 
     /** @return array{party_type: string|null, party_id: string|null, counterparty_contact: string|null} */
