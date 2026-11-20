@@ -116,7 +116,18 @@ it('uses the active default when no connection is selected', function (): void {
     expect($version->getConnection()->getName())->toBe('tenant')
         ->and($ledger->current('tenant-terms', 'ada@example.test'))->toBeTrue()
         ->and(AgreementVersion::on('tenant')->count())->toBe(1)
-        ->and(AgreementVersion::on('central')->count())->toBe(0);
+        ->and(AgreementVersion::on('central')->count())->toBe(0)
+        ->and(AgreementVersion::on('testing')->count())->toBe(0)
+        ->and(LedgerEntry::on('tenant')->count())->toBe(1);
+});
+
+it('does not find a tenant assent when the selected connection has no eligible versions', function (): void {
+    $tenant = Ledger::on('tenant');
+    $version = $tenant->freeze(new TextAgreement('terms', 'Tenant terms.'), 'v1', now()->subDay(), true);
+    $tenant->append($version, 'ada@example.test', act: 'accept', grants: true, method: 'form');
+
+    expect(Ledger::on('central')->current('terms', 'ada@example.test'))->toBeFalse()
+        ->and($tenant->current('terms', 'ada@example.test'))->toBeTrue();
 });
 
 it('rejects versions and revocation targets supplied from a different connection', function (): void {
@@ -132,4 +143,12 @@ it('rejects versions and revocation targets supplied from a different connection
         ->and(fn () => $central->append($centralVersion, 'ada@example.test', act: 'withdraw', grants: false, method: 'form', revokes: $tenantGrant))
         ->toThrow(InvalidArgumentException::class, 'different database connection')
         ->and(LedgerEntry::on('central')->count())->toBe(0);
+
+    $centralGrant = $central->append($centralVersion, 'ada@example.test', act: 'accept', grants: true, method: 'form');
+
+    expect(fn () => $tenant->append($centralVersion, 'ada@example.test', act: 'accept', grants: true, method: 'form'))
+        ->toThrow(InvalidArgumentException::class, 'different database connection')
+        ->and(fn () => $tenant->append($tenantVersion, 'ada@example.test', act: 'withdraw', grants: false, method: 'form', revokes: $centralGrant))
+        ->toThrow(InvalidArgumentException::class, 'different database connection')
+        ->and(LedgerEntry::on('tenant')->count())->toBe(1);
 });
