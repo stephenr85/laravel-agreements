@@ -1,6 +1,7 @@
 {
     "name": "rushing/laravel-agreements",
-    "description": "TODO: one line on what this package is.",
+    "description": "Versioned agreements and an append-only ledger for Laravel: the mechanism half. It freezes a version of an Agreement's presented content with a SHA-256 digest, appends one immutable entry per act (grant or revoke) toward a version, and answers whether a party holds a current Assent. Kinds, keys, acts and methods are bare strings it never validates; the vocabulary, enforcement and authorization belong one tier up. The app owns the migration.",
+    "keywords": ["laravel", "agreements", "consent", "terms", "ledger", "append-only", "seam"],
     "license": "MIT",
     "authors": [
         {

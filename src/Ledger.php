@@ -1,0 +1,206 @@
+<?php
+
+namespace Rushing\Agreements;
+
+use DateTimeInterface;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
+use Rushing\Agreements\Contracts\Agreement;
+use Rushing\Agreements\Models\AgreementVersion;
+use Rushing\Agreements\Models\LedgerEntry;
+
+/**
+ * The ledger's three jobs: freeze a version of an Agreement's presented content, append an entry for one
+ * party's act toward one version, and answer whether a party holds a current Assent.
+ *
+ * It knows no kinds and no keys. Every string it takes (key, kind, act, behavior, method) is stored as given
+ * and never validated: the vocabulary is the seam's. A party is either an Eloquent model (an authenticated
+ * principal) or a string, a counterparty's verified contact.
+ */
+class Ledger
+{
+    /**
+     * Freeze the Agreement's content as presented now.
+     *
+     * A version is identified by its key and the SHA-256 digest of its content. Freezing identical content
+     * again returns the existing version unchanged, even when the label, effective date or material flag
+     * differs: a frozen version is immutable, so a second freeze neither updates it nor refuses.
+     */
+    public function freeze(Agreement $agreement, string $label, DateTimeInterface $effectiveAt, bool $material): AgreementVersion
+    {
+        $content = $agreement->presentedContent();
+        $digest = hash('sha256', $content);
+
+        $existing = AgreementVersion::query()
+            ->where('agreement_key', $agreement->agreementKey())
+            ->where('digest', $digest)
+            ->first();
+
+        return $existing ?? AgreementVersion::create([
+            'agreement_key' => $agreement->agreementKey(),
+            'kind' => $agreement->agreementKind(),
+            'title' => $agreement->agreementTitle(),
+            'content' => $content,
+            'digest' => $digest,
+            'label' => $label,
+            'effective_at' => $effectiveAt,
+            'material' => $material,
+            'frozen_at' => now(),
+        ]);
+    }
+
+    /**
+     * Append one party's act toward one version.
+     *
+     * A granting entry names no other entry. A revoking entry (a Withdrawal) must name the granting entry it
+     * revokes, for the same Agreement.
+     *
+     * @param  Model|string  $party  The principal who acted, or a counterparty's verified contact.
+     * @param  Model|null  $principal  Who the act was made on behalf of.
+     * @param  Model|null  $subject  What the act is about.
+     * @param  string|null  $behavior  Where it happened, e.g. an operation's key.
+     * @param  string|null  $source  Request context, under intake provenance's name.
+     * @param  string|null  $channel  Request context, under intake provenance's name.
+     * @param  array<string, mixed>  $context  Request context, under intake provenance's name.
+     */
+    public function append(
+        AgreementVersion $version,
+        Model|string $party,
+        string $act,
+        bool $grants,
+        string $method,
+        ?Model $principal = null,
+        ?Model $subject = null,
+        ?string $behavior = null,
+        ?string $source = null,
+        ?string $channel = null,
+        array $context = [],
+        ?DateTimeInterface $expiresAt = null,
+        ?LedgerEntry $revokes = null,
+    ): LedgerEntry {
+        if ($grants && $revokes !== null) {
+            throw new InvalidArgumentException('A granting entry does not revoke another entry.');
+        }
+
+        if (! $grants && $revokes === null) {
+            throw new InvalidArgumentException('A revoking entry must name the entry it revokes.');
+        }
+
+        if ($revokes !== null && (! $revokes->grants || $revokes->agreement_key !== $version->agreement_key)) {
+            throw new InvalidArgumentException('A revoking entry names a granting entry for the same agreement.');
+        }
+
+        return LedgerEntry::create([
+            'agreement_version_id' => $version->getKey(),
+            'agreement_key' => $version->agreement_key,
+            'act' => $act,
+            'grants' => $grants,
+            'revokes_entry_id' => $revokes?->getKey(),
+            ...$this->partyColumns($party),
+            'principal_type' => $principal?->getMorphClass(),
+            'principal_id' => self::morphId($principal),
+            'subject_type' => $subject?->getMorphClass(),
+            'subject_id' => self::morphId($subject),
+            'behavior' => $behavior,
+            'method' => $method,
+            'source' => $source,
+            'channel' => $channel,
+            'context' => $context === [] ? null : $context,
+            'expires_at' => $expiresAt,
+            'recorded_at' => now(),
+        ]);
+    }
+
+    /**
+     * Whether the party holds a current Assent to the Agreement, for this subject and principal.
+     *
+     * Current means a granting entry that is for the version in force (the latest version whose effective
+     * date has arrived) or for an earlier version that no later material version replaced, that no revoking
+     * entry names, and that has not expired. The subject and principal match exactly: an Assent about one
+     * subject, or made for one principal, says nothing about another. Reading never freezes a version.
+     */
+    public function current(string $agreementKey, Model|string $party, ?Model $subject = null, ?Model $principal = null): bool
+    {
+        $eligible = $this->eligibleVersionIds($agreementKey);
+
+        if ($eligible === []) {
+            return false;
+        }
+
+        $now = now();
+
+        $query = LedgerEntry::query()
+            ->whereIn('agreement_version_id', $eligible)
+            ->where('grants', true)
+            ->where(fn (Builder $q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now))
+            ->whereNotExists(fn ($q) => $q->from('agreement_entries as revoking')
+                ->whereColumn('revoking.revokes_entry_id', 'agreement_entries.id'));
+
+        foreach ($this->partyColumns($party) as $column => $value) {
+            $query->where($column, $value);
+        }
+
+        $this->whereMorph($query, 'principal', $principal);
+        $this->whereMorph($query, 'subject', $subject);
+
+        return $query->exists();
+    }
+
+    /**
+     * The versions an Assent may be for: the one in force, and each earlier one with no material version
+     * after it up to the one in force. Versions are ordered by effective date, then by when they were frozen.
+     *
+     * @return list<string>
+     */
+    private function eligibleVersionIds(string $agreementKey): array
+    {
+        $versions = AgreementVersion::query()
+            ->where('agreement_key', $agreementKey)
+            ->where('effective_at', '<=', now())
+            ->orderBy('effective_at')
+            ->orderBy('frozen_at')
+            ->get(['id', 'material']);
+
+        $eligible = [];
+
+        // Walk back from the version in force. Each version is eligible until a material version is passed:
+        // the material one itself is eligible, and everything before it has been replaced.
+        foreach ($versions->reverse() as $version) {
+            $eligible[] = $version->id;
+
+            if ($version->material) {
+                break;
+            }
+        }
+
+        return $eligible;
+    }
+
+    /** @return array{party_type: string|null, party_id: string|null, counterparty_contact: string|null} */
+    private function partyColumns(Model|string $party): array
+    {
+        if (is_string($party)) {
+            return ['party_type' => null, 'party_id' => null, 'counterparty_contact' => $party];
+        }
+
+        return ['party_type' => $party->getMorphClass(), 'party_id' => self::morphId($party), 'counterparty_contact' => null];
+    }
+
+    private function whereMorph(Builder $query, string $name, ?Model $model): void
+    {
+        if ($model === null) {
+            $query->whereNull("{$name}_type")->whereNull("{$name}_id");
+
+            return;
+        }
+
+        $query->where("{$name}_type", $model->getMorphClass())->where("{$name}_id", self::morphId($model));
+    }
+
+    /** Morph ids are stored as strings, so integer and UUID keys both fit. */
+    private static function morphId(?Model $model): ?string
+    {
+        return $model === null ? null : (string) $model->getKey();
+    }
+}
