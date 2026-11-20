@@ -149,10 +149,49 @@ class Ledger
      */
     public function current(string $agreementKey, Model|string $party, ?Model $subject = null, ?Model $principal = null): bool
     {
+        $query = $this->currentGrants($agreementKey, $subject);
+
+        if ($query === null) {
+            return false;
+        }
+
+        foreach ($this->partyColumns($party) as $column => $value) {
+            $query->where($column, $value);
+        }
+
+        $this->whereMorph($query, 'principal', $principal);
+
+        return $query->exists();
+    }
+
+    /**
+     * Whether ANY party holds a current Assent made on behalf of the principal (an organisation), about this subject.
+     * The same rule as {@see current()}, with the party left open and the principal required: an owner's Assent for an
+     * organisation satisfies a Requirement on each of its members.
+     */
+    public function currentForPrincipal(string $agreementKey, Model $principal, ?Model $subject = null): bool
+    {
+        $query = $this->currentGrants($agreementKey, $subject);
+
+        if ($query === null) {
+            return false;
+        }
+
+        $this->whereMorph($query, 'principal', $principal);
+
+        return $query->exists();
+    }
+
+    /**
+     * The granting entries toward an eligible version that are neither revoked nor expired, about exactly this subject;
+     * null when no version is eligible. `current()` and `currentForPrincipal()` narrow it by party and principal.
+     */
+    private function currentGrants(string $agreementKey, ?Model $subject): ?Builder
+    {
         $eligible = $this->eligibleVersionIds($agreementKey);
 
         if ($eligible === []) {
-            return false;
+            return null;
         }
 
         $now = now();
@@ -164,14 +203,9 @@ class Ledger
             ->whereNotExists(fn ($q) => $q->from('agreement_entries as revoking')
                 ->whereColumn('revoking.revokes_entry_id', 'agreement_entries.id'));
 
-        foreach ($this->partyColumns($party) as $column => $value) {
-            $query->where($column, $value);
-        }
-
-        $this->whereMorph($query, 'principal', $principal);
         $this->whereMorph($query, 'subject', $subject);
 
-        return $query->exists();
+        return $query;
     }
 
     /**
