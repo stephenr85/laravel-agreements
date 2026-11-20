@@ -175,6 +175,21 @@ class Ledger
     }
 
     /**
+     * The version in force for an Agreement on this ledger's connection: the latest version whose effective date has
+     * arrived, ties broken by when it was frozen. Null when none has taken effect. `current()` judges Assents against
+     * this same version, so the rule has one owner.
+     */
+    public function inForce(string $agreementKey): ?AgreementVersion
+    {
+        return $this->query(AgreementVersion::class)
+            ->where('agreement_key', $agreementKey)
+            ->where('effective_at', '<=', now())
+            ->orderByDesc('effective_at')
+            ->orderByDesc('frozen_at')
+            ->first();
+    }
+
+    /**
      * The versions an Assent may be for: the one in force, and each earlier one with no material version
      * after it up to the one in force. Versions are ordered by effective date, then by when they were frozen.
      *
@@ -182,18 +197,29 @@ class Ledger
      */
     private function eligibleVersionIds(string $agreementKey): array
     {
-        $versions = $this->query(AgreementVersion::class)
+        $inForce = $this->inForce($agreementKey);
+
+        if ($inForce === null) {
+            return [];
+        }
+
+        $eligible = [$inForce->id];
+
+        if ($inForce->material) {
+            return $eligible;
+        }
+
+        // Walk back from the version in force, newest first. Each earlier version is eligible until a material
+        // version is passed: the material one itself is eligible, and everything before it has been replaced.
+        $earlier = $this->query(AgreementVersion::class)
             ->where('agreement_key', $agreementKey)
-            ->where('effective_at', '<=', now())
-            ->orderBy('effective_at')
-            ->orderBy('frozen_at')
+            ->where('effective_at', '<=', $inForce->effective_at)
+            ->whereKeyNot($inForce->id)
+            ->orderByDesc('effective_at')
+            ->orderByDesc('frozen_at')
             ->get(['id', 'material']);
 
-        $eligible = [];
-
-        // Walk back from the version in force. Each version is eligible until a material version is passed:
-        // the material one itself is eligible, and everything before it has been replaced.
-        foreach ($versions->reverse() as $version) {
+        foreach ($earlier as $version) {
             $eligible[] = $version->id;
 
             if ($version->material) {

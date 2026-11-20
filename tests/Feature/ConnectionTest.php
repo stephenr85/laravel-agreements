@@ -130,6 +130,15 @@ it('does not find a tenant assent when the selected connection has no eligible v
         ->and($tenant->current('terms', 'ada@example.test'))->toBeTrue();
 });
 
+it('reads the version in force on the selected connection only', function (): void {
+    $central = Ledger::on('central');
+    $version = $central->freeze(new TextAgreement('terms', 'Central terms.'), 'v1', now()->subDay(), true);
+
+    expect($central->inForce('terms')?->id)->toBe($version->id)
+        ->and(Ledger::on('tenant')->inForce('terms'))->toBeNull()
+        ->and(Ledger::on(null)->inForce('terms'))->toBeNull();
+});
+
 it('rejects versions and revocation targets supplied from a different connection', function (): void {
     $central = Ledger::on('central');
     $centralVersion = $central->freeze(new TextAgreement('terms', 'Central terms.'), 'v1', now()->subDay(), true);
