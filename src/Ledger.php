@@ -87,8 +87,12 @@ class Ledger
             throw new InvalidArgumentException('A revoking entry must name the entry it revokes.');
         }
 
-        if ($revokes !== null && (! $revokes->grants || $revokes->agreement_key !== $version->agreement_key)) {
-            throw new InvalidArgumentException('A revoking entry names a granting entry for the same agreement.');
+        // Judge the target by its stored row, never the model passed in: an unsaved or altered model would
+        // otherwise store a null or wrong `revokes_entry_id` and leave the grant current.
+        $target = $revokes === null ? null : $this->storedTarget($revokes);
+
+        if ($revokes !== null && ($target === null || ! $target->grants || $target->agreement_key !== $version->agreement_key)) {
+            throw new InvalidArgumentException('A revoking entry names a stored granting entry for the same agreement.');
         }
 
         return LedgerEntry::create([
@@ -96,7 +100,7 @@ class Ledger
             'agreement_key' => $version->agreement_key,
             'act' => $act,
             'grants' => $grants,
-            'revokes_entry_id' => $revokes?->getKey(),
+            'revokes_entry_id' => $target?->getKey(),
             ...$this->partyColumns($party),
             'principal_type' => $principal?->getMorphClass(),
             'principal_id' => self::morphId($principal),
@@ -175,6 +179,14 @@ class Ledger
         }
 
         return $eligible;
+    }
+
+    /** The revocation target as stored, or null when it has no key or no row. */
+    private function storedTarget(LedgerEntry $revokes): ?LedgerEntry
+    {
+        $key = $revokes->getKey();
+
+        return $key === null ? null : LedgerEntry::query()->find($key);
     }
 
     /** @return array{party_type: string|null, party_id: string|null, counterparty_contact: string|null} */

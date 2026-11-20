@@ -89,6 +89,33 @@ it('refuses to revoke a revoking entry', function (): void {
     $this->ledger->append($this->version, 'grace@example.com', act: 'withdraw', grants: false, method: 'form', revokes: $withdrawal);
 })->throws(InvalidArgumentException::class);
 
+it('refuses an unsaved revocation target and writes no row', function (): void {
+    // review-r1 P2: an unsaved entry has no key, so the withdrawal would store a null target and the grant
+    // it meant to revoke would stay current.
+    $grant = $this->ledger->append($this->version, 'grace@example.com', act: 'consent', grants: true, method: 'form');
+    $unsaved = new LedgerEntry(['agreement_key' => 'voice-use', 'grants' => true]);
+
+    expect(fn () => $this->ledger->append($this->version, 'grace@example.com', act: 'withdraw', grants: false, method: 'form', revokes: $unsaved))
+        ->toThrow(InvalidArgumentException::class);
+
+    expect(LedgerEntry::query()->count())->toBe(1)
+        ->and($this->ledger->current('voice-use', 'grace@example.com'))->toBeTrue()
+        ->and($grant->exists)->toBeTrue();
+});
+
+it('judges a revocation target by its stored row, not the model passed in', function (): void {
+    $grant = $this->ledger->append($this->version, 'grace@example.com', act: 'consent', grants: true, method: 'form');
+    $withdrawal = $this->ledger->append($this->version, 'grace@example.com', act: 'withdraw', grants: false, method: 'form', revokes: $grant);
+
+    // In memory the withdrawal now claims to grant; its stored row does not.
+    $withdrawal->grants = true;
+
+    expect(fn () => $this->ledger->append($this->version, 'grace@example.com', act: 'withdraw', grants: false, method: 'form', revokes: $withdrawal))
+        ->toThrow(InvalidArgumentException::class);
+
+    expect(LedgerEntry::query()->count())->toBe(2);
+});
+
 it('refuses to revoke an entry for another agreement', function (): void {
     $other = $this->ledger->freeze(new TextAgreement('terms', 'Other words.'), 'v1', now()->subDay(), true);
     $grant = $this->ledger->append($other, 'grace@example.com', act: 'accept', grants: true, method: 'form');
