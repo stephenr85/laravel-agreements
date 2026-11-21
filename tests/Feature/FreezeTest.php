@@ -24,6 +24,28 @@ it('stores the presented content once with its digest, label, effective date and
         ->and($stored->frozen_at)->not->toBeNull();
 });
 
+// agreements 09: the publisher's summary of what changed is stored with the version and immutable with it.
+it('stores the publisher\'s summary with the version, and a re-freeze of identical content keeps the original', function (): void {
+    $version = $this->ledger->freeze(new TextAgreement('terms', 'Version two words.'), 'v2', now()->subDay(), true, 'We now share data with processors.');
+
+    expect(AgreementVersion::query()->findOrFail($version->id)->summary)->toBe('We now share data with processors.');
+
+    $again = $this->ledger->freeze(new TextAgreement('terms', 'Version two words.'), 'v2b', now(), true, 'A different summary.');
+    expect($again->id)->toBe($version->id)
+        ->and(AgreementVersion::query()->findOrFail($version->id)->summary)->toBe('We now share data with processors.');
+
+    $none = $this->ledger->freeze(new TextAgreement('privacy', 'Privacy words.'), 'v1', now(), false);
+    expect(AgreementVersion::query()->findOrFail($none->id)->summary)->toBeNull();
+});
+
+it('freezes without a summary on a table that predates the summary column', function (): void {
+    Illuminate\Support\Facades\Schema::table('agreement_versions', fn (Illuminate\Database\Schema\Blueprint $t) => $t->dropColumn('summary'));
+
+    $version = $this->ledger->freeze(new TextAgreement('terms', 'Old-table words.'), 'v1', now(), false);
+
+    expect(AgreementVersion::query()->findOrFail($version->id)->label)->toBe('v1');
+});
+
 it('returns the existing version unchanged when identical content is frozen again', function (): void {
     $first = $this->ledger->freeze(new TextAgreement('terms', 'Same words.'), 'v1', now()->subDay(), false);
 

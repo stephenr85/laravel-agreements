@@ -43,8 +43,13 @@ class Ledger
      * A version is identified by its key and the SHA-256 digest of its content. Freezing identical content
      * again returns the existing version unchanged, even when the label, effective date or material flag
      * differs: a frozen version is immutable, so a second freeze neither updates it nor refuses.
+     *
+     * `$summary` is the publisher's own account of what changed (agreements 09), shown to a person asked to agree again.
+     * It is stored with the version and immutable with it; null when none was written. The column
+     * (`agreement_versions.summary`, nullable text) is only written when a summary is given, so a host that hasn't added
+     * it yet keeps freezing summary-less versions unchanged.
      */
-    public function freeze(Agreement $agreement, string $label, DateTimeInterface $effectiveAt, bool $material): AgreementVersion
+    public function freeze(Agreement $agreement, string $label, DateTimeInterface $effectiveAt, bool $material, ?string $summary = null): AgreementVersion
     {
         $content = $agreement->presentedContent();
         $digest = hash('sha256', $content);
@@ -63,6 +68,8 @@ class Ledger
             'label' => $label,
             'effective_at' => $effectiveAt,
             'material' => $material,
+            // Written only when given, so a host whose table predates the column still freezes without one.
+            ...($summary === null ? [] : ['summary' => $summary]),
             'frozen_at' => now(),
         ]);
     }

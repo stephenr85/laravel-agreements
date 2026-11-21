@@ -26,6 +26,7 @@ use LogicException;
  * @property string $label
  * @property \Carbon\CarbonImmutable $effective_at
  * @property bool $material
+ * @property string|null $summary the publisher's account of what changed (agreements 09)
  * @property \Carbon\CarbonImmutable $frozen_at
  */
 class AgreementVersion extends Model

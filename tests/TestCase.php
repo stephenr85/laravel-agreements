@@ -37,6 +37,7 @@ abstract class TestCase extends Orchestra
             $table->string('label');
             $table->timestamp('effective_at');
             $table->boolean('material');
+            $table->text('summary')->nullable();
             $table->timestamp('frozen_at');
 
             $table->unique(['agreement_key', 'digest']);

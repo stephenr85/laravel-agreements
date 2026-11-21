@@ -16,9 +16,10 @@ package depends on nothing in the family, so it ships no policy either: authoriz
 ## The vocabulary
 
 - **Agreement**: anything implementing `Contracts\Agreement` (key, kind, title, presented content).
-- **Agreement Version**: content frozen once, with a SHA-256 digest, a label, an effective date and a
-  material flag. Identified by key and digest: freezing identical content again returns the existing
-  version unchanged. Not "policy" and not "acceptance": beam uses both words already.
+- **Agreement Version**: content frozen once, with a SHA-256 digest, a label, an effective date, a
+  material flag and an optional publisher-written summary of what changed (`summary`, nullable text; agreements 09).
+  Identified by key and digest: freezing identical content again returns the existing version unchanged, summary
+  included. Not "policy" and not "acceptance": beam uses both words already.
 - **Assent**: a granting entry. It is **current** when it is for the version in force (the latest whose
   effective date has arrived) or for an earlier version that no later material version replaced, no
   revoking entry names it, and it has not expired. Subject and principal match exactly.
