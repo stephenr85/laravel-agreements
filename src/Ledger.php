@@ -78,7 +78,10 @@ class Ledger
      * Append one party's act toward one version.
      *
      * A granting entry names no other entry. A revoking entry (a Withdrawal) must name the granting entry it
-     * revokes, for the same Agreement.
+     * revokes, for the same Agreement. A REFUSING entry (`refuses: true`, e.g. a counterparty declining a request) is
+     * neither: it does not grant and names nothing to revoke, so it is never current and never revokes anything; it
+     * records that the party said no. A non-granting entry that names nothing is refused unless it says it refuses,
+     * so a Withdrawal that forgot its target is still caught.
      *
      * @param  Model|string  $party  The principal who acted, or a counterparty's verified contact.
      * @param  Model|null  $principal  Who the act was made on behalf of.
@@ -87,6 +90,7 @@ class Ledger
      * @param  string|null  $source  Request context, under intake provenance's name.
      * @param  string|null  $channel  Request context, under intake provenance's name.
      * @param  array<string, mixed>  $context  Request context, under intake provenance's name.
+     * @param  bool  $refuses  A refusal (a decline): non-granting and revoking nothing.
      */
     public function append(
         AgreementVersion $version,
@@ -102,6 +106,7 @@ class Ledger
         array $context = [],
         ?DateTimeInterface $expiresAt = null,
         ?LedgerEntry $revokes = null,
+        bool $refuses = false,
     ): LedgerEntry {
         $this->assertConnection($version);
 
@@ -109,7 +114,11 @@ class Ledger
             throw new InvalidArgumentException('A granting entry does not revoke another entry.');
         }
 
-        if (! $grants && $revokes === null) {
+        if ($refuses && ($grants || $revokes !== null)) {
+            throw new InvalidArgumentException('A refusing entry neither grants nor revokes another entry.');
+        }
+
+        if (! $grants && ! $refuses && $revokes === null) {
             throw new InvalidArgumentException('A revoking entry must name the entry it revokes.');
         }
 

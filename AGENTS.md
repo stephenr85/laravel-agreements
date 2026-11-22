@@ -24,6 +24,8 @@ package depends on nothing in the family, so it ships no policy either: authoriz
   effective date has arrived) or for an earlier version that no later material version replaced, no
   revoking entry names it, and it has not expired. Subject and principal match exactly.
 - **Withdrawal**: a revoking entry. It names the granting entry it revokes.
+- **Refusal**: a non-granting entry that revokes nothing (`refuses: true`), e.g. a counterparty declining a request. It
+  is never current and never revokes anything; a non-granting entry with no target and no `refuses` is still refused.
 - **Party**: an Eloquent model, or a counterparty's verified contact as a string.
 
 ## Immutability

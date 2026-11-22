@@ -122,3 +122,31 @@ it('refuses to revoke an entry for another agreement', function (): void {
 
     $this->ledger->append($this->version, 'grace@example.com', act: 'withdraw', grants: false, method: 'form', revokes: $grant);
 })->throws(InvalidArgumentException::class);
+
+it('records a refusal (a decline) that neither grants nor revokes, and is never current', function (): void {
+    $refusal = $this->ledger->append($this->version, 'grace@example.com', act: 'decline', grants: false, method: 'signed-link', refuses: true);
+
+    expect($refusal->grants)->toBeFalse()
+        ->and($refusal->revokes_entry_id)->toBeNull()
+        ->and($this->ledger->current('voice-use', 'grace@example.com'))->toBeFalse();
+
+    // A later grant is current, and the earlier refusal revoked nothing.
+    $this->ledger->append($this->version, 'grace@example.com', act: 'consent', grants: true, method: 'signed-link');
+    expect($this->ledger->current('voice-use', 'grace@example.com'))->toBeTrue();
+});
+
+it('does not let a refusal revoke a grant: an existing grant stays current', function (): void {
+    $this->ledger->append($this->version, 'grace@example.com', act: 'consent', grants: true, method: 'signed-link');
+    $this->ledger->append($this->version, 'grace@example.com', act: 'decline', grants: false, method: 'signed-link', refuses: true);
+
+    expect($this->ledger->current('voice-use', 'grace@example.com'))->toBeTrue();
+});
+
+it('refuses a refusing entry that also grants or revokes', function (): void {
+    $grant = $this->ledger->append($this->version, 'grace@example.com', act: 'consent', grants: true, method: 'form');
+
+    expect(fn () => $this->ledger->append($this->version, 'grace@example.com', act: 'decline', grants: true, method: 'form', refuses: true))
+        ->toThrow(InvalidArgumentException::class, 'A refusing entry neither grants nor revokes another entry.')
+        ->and(fn () => $this->ledger->append($this->version, 'grace@example.com', act: 'decline', grants: false, method: 'form', revokes: $grant, refuses: true))
+        ->toThrow(InvalidArgumentException::class, 'A refusing entry neither grants nor revokes another entry.');
+});
